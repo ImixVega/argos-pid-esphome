@@ -56,7 +56,7 @@ static const char *const ARGOS_FULL_CONFIG_KEYS[] = {
 };
 
 static const char *const ARGOS_WRITABLE_KEYS[] = {
-    "B2", "B3",
+    "B2", "B3", "C9",
     "C1", "C2", "C3", "C4", "C5",
     "E1", "E2", "E3", "E4", "E5",
     "F2", "F3", "F4",
@@ -173,7 +173,7 @@ void ArgosPidComponent::track_unknown_raw_changes_(
 }
 
 void ArgosPidComponent::setup() {
-  ESP_LOGI(TAG, "Argos PID v1.2 starting");
+  ESP_LOGI(TAG, "Argos PID v1.3 starting");
   ESP_LOGI(TAG, "Mode: %s", this->proxy_mode_ ? "PROXY / DIAGNOSTIC" : "LOCAL / HA CONFIG");
   ESP_LOGI(TAG, "DNS/HTTP bind IP: %s", this->bind_ip_.c_str());
   ESP_LOGI(TAG, "Expected Argos IP: %s", this->expected_device_ip_.c_str());
@@ -191,7 +191,7 @@ void ArgosPidComponent::setup() {
 
 void ArgosPidComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "Argos PID:");
-  ESP_LOGCONFIG(TAG, "  Version: 1.1");
+  ESP_LOGCONFIG(TAG, "  Version: 1.3");
   ESP_LOGCONFIG(TAG, "  Mode: %s", this->proxy_mode_ ? "PROXY / DIAGNOSTIC" : "LOCAL / HA CONFIG");
   ESP_LOGCONFIG(TAG, "  Bind IP: %s", this->bind_ip_.c_str());
   ESP_LOGCONFIG(TAG, "  Expected device IP: %s", this->expected_device_ip_.c_str());
@@ -1036,6 +1036,11 @@ bool ArgosPidComponent::is_allowed_write_key_(const std::string &key) const {
 }
 
 void ArgosPidComponent::stage_write_decimal(const std::string &key, uint32_t value) {
+  if (key == "C9" && value > 1) {
+    this->set_write_status_("Odrzucono zmiane C9 - dozwolone tylko STOP=0 lub START=1");
+    ESP_LOGW(TAG, "STAGE rejected C9 out of range: %lu", static_cast<unsigned long>(value));
+    return;
+  }
   if (this->proxy_mode_) {
     this->set_write_status_("Edycja zablokowana - najpierw wylacz Argos Chmura / Proxy");
     ESP_LOGW(TAG, "STAGE rejected for %s: proxy is enabled", key.c_str());
@@ -1296,6 +1301,7 @@ bool ArgosPidComponent::prepare_pending_write_response_(std::string &body) {
   };
 
   check_range("B2", 20, 79);  check_range("B3", 20, 79);
+  check_range("C9", 0, 1);
   check_range("C1", 5, 20);   check_range("C2", 3, 220);
   check_range("C3", 1, 98);   check_range("C4", 2, 80);
   check_range("C5", 3, 40);

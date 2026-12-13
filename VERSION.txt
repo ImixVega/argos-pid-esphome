@@ -1,4 +1,7 @@
-Argos PID ESPHome v1.2
-Tested pump/fan outputs: AC, AD, AE (0=ON), C9 fan enable (1=ON), AF demand.
-Full 103-field RAW tracing and previous cloud/alarms/config features preserved.
-Feeder state intentionally not exposed.
+Argos PID ESPHome v1.3
+2026-12-13
+
+Verified on real controller:
+C9=1 START, C9=0 STOP; reads via regular POST and writes via FULL CONFIG.
+Write remains staged until explicit "Argos Konfiguracja zapisz nastawy".
+Full reservoir/ash/fuel-consumption YAML and v1.2 pump/fan features retained.

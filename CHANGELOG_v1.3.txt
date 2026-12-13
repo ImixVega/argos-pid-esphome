@@ -1,0 +1,12 @@
+Argos PID ESPHome v1.3 — 2026-12-13
+===================================
+- Verified START/STOP state through C9 in regular POST (1=START, 0=STOP).
+- Verified START/STOP write through C9 in FULL CONFIG, with user confirmation on a physical Argos PID Plus controller.
+- Added C9 to the list of writable fields; validates C9 values to 0 or 1.
+- Explicit two-step change: choose START/STOP, then press Zapisz nastawy in Home Assistant.
+- Separate binary readback sensor (C9 from POST) independent of pending settings.
+- Integrated latest working YAML with pellet bunker percentage, low-fuel/ash alerts, manual resets and daily estimated consumption.
+- Kept all previously supported settings, alarms, cloud proxy diagnostics, three pump states and fan telemetry.
+- Cloud subscription not required.
+- No automatic boiler START/STOP schedules are enabled.
+- Does not override any safety cutoff/overheat protection of the controller.

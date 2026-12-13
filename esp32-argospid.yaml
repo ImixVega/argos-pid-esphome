@@ -10,8 +10,8 @@ esp32:
     advanced:
       sram1_as_iram: true
 
-# VV jest kompilowane, ale po starcie pozostaje wylaczone.
-# Przelacznik HA wlacza pelny RAW tylko dla komponentu argos_pid.
+# Compile VV traces but keep them disabled until HA switch is enabled.
+# All other components use INFO, so api.service won't flood the logs.
 logger:
   level: VERY_VERBOSE
   initial_level: INFO
@@ -65,7 +65,7 @@ ethernet:
     subnet: 255.255.255.0
 
 # ============================================================
-# ARGOS PID PLUS v1.2 - LOCAL FIRST + FORMULARZ + ALARMY + WYJSCIA
+# ARGOS PID PLUS v1.3 - LOCAL FIRST + FORMULARZ + ALARMY + START/STOP
 # Nazewnictwo encji: "Argos <grupa> <parametr>" - celowo pod sortowanie alfabetyczne HA.
 # ============================================================
 # - po starcie ESP czeka na pierwszy poprawny POST Argosa i wczytuje stan,
@@ -162,14 +162,16 @@ argos_pid:
     name: "Argos Stan moc kotla"
     icon: mdi:fire
 
-  # v1.2 fan output: AF is demand, C9 is enable (not RPM feedback).
+  # v1.2: AF jest zadanym wysterowaniem, nawet gdy C9 = 0 (stop).
+  # Nie jest to pomiar predkosci wentylatora ani potwierdzenie stycznika.
   fan_command_percent:
     name: "Argos Wentylator wysterowanie"
     icon: mdi:fan
   fan_effective_percent:
     name: "Argos Wentylator wysterowanie wynikowe"
     icon: mdi:fan-speed-3
-  # Pump outputs: AC/AD/AE are active-low.
+
+  # v1.2: sprawdzone sekwencyjnym wlaczaniem pomp; 0 = wlaczone.
   co_pump_running:
     name: "Argos Stan pompa CO"
     icon: mdi:pump
@@ -179,9 +181,19 @@ argos_pid:
   circulation_pump_running:
     name: "Argos Stan pompa cyrkulacyjna"
     icon: mdi:pump
+
+  # v1.3: C9 1 = START kotla, 0 = STOP kotla.
+  # Jednoczesnie jest to bramka wysterowania wentylatora (bez pomiaru obrotow).
   fan_enabled:
+    id: argos_wentylator_zalaczenie
     name: "Argos Wentylator zalaczenie"
     icon: mdi:fan
+    # Wystarczy, ze kociol choc raz pracowal; pamiec przechodzi przez restart.
+    on_press:
+      then:
+        - globals.set:
+            id: zasobnik_piec_pracowal
+            value: 'true'
   exhaust_temperature_provisional:
     name: "Argos Stan temperatura spalin (provisional)"
     entity_category: diagnostic
@@ -193,6 +205,119 @@ argos_pid:
 
   # v0.6: stare read-only sensory konfiguracji usuniete z HA.
   # Stan konfiguracji jest prezentowany bez duplikatow przez number/select.
+
+# ============================================================
+# ZASOBNIK EKOVERT PLUS: kalibracja, popiol, dzienne zuzycie.
+# Czujnik JSN-SR04T pracuje w metrach, 0.69 m = pusty zasobnik.
+# Ponizsze liczniki sa orientacyjne: wysokosc nie musi byc liniowa
+# w stosunku do masy (zsyp/lej zasobnika i usypany stozek paliwa).
+# ============================================================
+globals:
+  - id: zasobnik_piec_pracowal
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+
+  - id: zasobnik_popiol_ubytek_m
+    type: float
+    restore_value: true
+    initial_value: '0.0'
+  - id: zasobnik_popiol_alarm_pamiec
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+
+  # Najwieksza potwierdzona odleglosc od ostatniego dosypania.
+  - id: zasobnik_sledzona_odleglosc_m
+    type: float
+    restore_value: true
+    initial_value: '-1.0'
+  - id: zasobnik_nowy_zasyp_kandydat_m
+    type: float
+    restore_value: false
+    initial_value: '-1.0'
+  - id: zasobnik_nowy_zasyp_potwierdzenia
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+  - id: zasobnik_ubytek_dzis_m
+    type: float
+    restore_value: true
+    initial_value: '0.0'
+  - id: zasobnik_ubytek_wczoraj_m
+    type: float
+    restore_value: true
+    initial_value: '0.0'
+  - id: zasobnik_dzien_pomiaru
+    type: int
+    restore_value: true
+    initial_value: '0'
+
+# Zegar HA wyznacza granice doby; bez HA zliczanie popiolu i poziom
+# dalej dzialaja, ale rozdzielenie zuzycia na dni czeka na synchronizacje.
+time:
+  - platform: homeassistant
+    id: argos_czas
+
+# Dzienne liczenie wykonywane raz na 10 minut z odfiltrowanego dystansu.
+# Nie sumujemy roznic co 10 sekund: szum ultradzwiekow falszowalby wynik.
+interval:
+  - interval: 10min
+    then:
+      - lambda: |-
+          const auto now = id(argos_czas).now();
+          if (now.is_valid()) {
+            const int today = now.year * 1000 + now.day_of_year;
+            if (id(zasobnik_dzien_pomiaru) == 0) {
+              id(zasobnik_dzien_pomiaru) = today;
+            } else if (id(zasobnik_dzien_pomiaru) != today) {
+              id(zasobnik_ubytek_wczoraj_m) = id(zasobnik_ubytek_dzis_m);
+              id(zasobnik_ubytek_dzis_m) = 0.0f;
+              id(zasobnik_dzien_pomiaru) = today;
+            }
+          }
+
+          const float d = id(poziom_wegla_odleglosc).state;
+          // Wykluczenie blednych/nieaktualnych odczytow czujnika.
+          if (!std::isfinite(d) || d < 0.02f || d > 0.80f) return;
+          float &last = id(zasobnik_sledzona_odleglosc_m);
+          if (last < 0.02f || last > 0.80f) {
+            last = d;
+            return;
+          }
+
+          // Duzy spadek odleglosci = uzupelnienie zasobnika.
+          // Wymagamy dwoch stabilnych odczytow (10 min odstepu).
+          if (d < last - 0.04f) {
+            const float candidate = id(zasobnik_nowy_zasyp_kandydat_m);
+            if (candidate < 0.0f || std::fabs(d - candidate) > 0.02f) {
+              id(zasobnik_nowy_zasyp_kandydat_m) = d;
+              id(zasobnik_nowy_zasyp_potwierdzenia) = 1;
+            } else {
+              id(zasobnik_nowy_zasyp_potwierdzenia)++;
+              if (id(zasobnik_nowy_zasyp_potwierdzenia) >= 2) {
+                last = d;  // zaczynamy mierzyc od nowego zasypu
+                id(zasobnik_nowy_zasyp_kandydat_m) = -1.0f;
+                id(zasobnik_nowy_zasyp_potwierdzenia) = 0;
+              }
+            }
+            return;
+          }
+          id(zasobnik_nowy_zasyp_kandydat_m) = -1.0f;
+          id(zasobnik_nowy_zasyp_potwierdzenia) = 0;
+
+          // Ignorujemy mniej niz 5 mm roznicy oraz spadki (przesuwanie
+          // sie stozka opału). Liczymy jedynie trwały przyrost odleglosci.
+          if (d > last + 0.005f) {
+            const float drop = d - last;
+            last = d;
+            id(zasobnik_popiol_ubytek_m) += drop;
+            id(zasobnik_ubytek_dzis_m) += drop;
+            if (id(zasobnik_popiol_ubytek_m) >= 0.20f) {
+              id(zasobnik_popiol_alarm_pamiec) = true;
+            }
+          }
 
 # ============================================================
 # TRYB CHMURY / PROXY + OBSLUGA FORMULARZA
@@ -214,13 +339,12 @@ switch:
       - lambda: |-
           id(argos).set_proxy_enabled(false);
 
-
-  # v1.1: opcjonalne pelne ramki RAW - tylko dla argos_pid.
-  # Po restarcie OFF. Nie zmienia globalnego logowania innych komponentow.
+  # v1.2: debug of all 103 fields, only when explicitly switched ON.
+  # Requires level: VERY_VERBOSE at compile time; no system-wide VV flood.
   - platform: template
     id: argos_raw_logs
     name: "Argos ESP logi RAW"
-    icon: mdi:bug-outline
+    icon: mdi:code-json
     entity_category: diagnostic
     optimistic: true
     restore_mode: ALWAYS_OFF
@@ -290,6 +414,29 @@ button:
       - lambda: |-
           id(argos).cancel_pending_writes();
 
+  # Reset wykonuj po fizycznym oproznieniu popielnika.
+  # Nie ingeruje w sterownik kotla ani w dzienne statystyki paliwa.
+  - platform: template
+    name: "Argos Popiol oprozniono reset"
+    icon: mdi:delete-empty
+    on_press:
+      - lambda: |-
+          id(zasobnik_popiol_ubytek_m) = 0.0f;
+          id(zasobnik_popiol_alarm_pamiec) = false;
+
+  # Pomocne przy malym dosypaniu, ktore nie przekracza 4 cm.
+  - platform: template
+    name: "Argos Zasobnik potwierdz dosypanie"
+    icon: mdi:shovel
+    on_press:
+      - lambda: |-
+          const float d = id(poziom_wegla_odleglosc).state;
+          if (std::isfinite(d) && d >= 0.02f && d <= 0.80f) {
+            id(zasobnik_sledzona_odleglosc_m) = d;
+            id(zasobnik_nowy_zasyp_kandydat_m) = -1.0f;
+            id(zasobnik_nowy_zasyp_potwierdzenia) = 0;
+          }
+
   - platform: restart
     name: "Argos ESP restart"
     icon: mdi:restart
@@ -302,6 +449,52 @@ button:
 # Wszystkie te encje sa entity_category: config; bez zdublowanych sensorow read-only.
 # ============================================================
 number:
+  # Zmierz czujnikiem odleglosc przy zasobniku napelnionym do 100%.
+  # Wstepne 0.10 m to zalozenie - przed wiarygodnym uzyciem skalibruj.
+  - platform: template
+    id: zasobnik_odleglosc_pelny
+    name: "Argos Zasobnik odleglosc przy 100 procent"
+    icon: mdi:ruler
+    entity_category: config
+    unit_of_measurement: "m"
+    min_value: 0.03
+    max_value: 0.60
+    step: 0.005
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0.10
+
+  # Nie przyjmujemy 200 kg z katalogu jako pewnej pojemnosci.
+  # 0 kg = masowe statystyki niedostepne, a procenty/cm dalej dzialaja.
+  - platform: template
+    id: zasobnik_pojemnosc_kg
+    name: "Argos Zasobnik pojemnosc 100 procent kg"
+    icon: mdi:weight-kilogram
+    entity_category: config
+    unit_of_measurement: "kg"
+    min_value: 0
+    max_value: 300
+    step: 5
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0
+
+  - platform: template
+    id: zasobnik_prog_niski_procent
+    name: "Argos Zasobnik prog niskiego poziomu"
+    icon: mdi:alert
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 50
+    step: 1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 20
+
   - platform: template
     name: "Argos Kociol nastawa dzien"
     icon: mdi:radiator
@@ -729,6 +922,29 @@ number:
 # TRYBY - mapowanie potwierdzone testami 2026-10-06
 # ============================================================
 select:
+  # v1.3: potwierdzone sterowanie START/STOP poprzez C9 w FULL CONFIG.
+  # Zmiana jest BUFOROWANA; wykonanie dopiero po przycisku Zapisz nastawy.
+  # Odczyt stanu C9 z POST jest osobna encja (ponizej).
+  - platform: template
+    id: argos_c9_start_stop_test
+    name: "Argos Kociol START STOP"
+    icon: mdi:power
+    entity_category: config
+    options:
+      - "STOP"
+      - "START"
+    optimistic: false
+    update_interval: 5s
+    lambda: |-
+      const int v = id(argos).get_edit_int("C9", -1);
+      if (v == 0) return std::string("STOP");
+      if (v == 1) return std::string("START");
+      return {};
+    set_action:
+      - lambda: |-
+          if (x == "STOP") id(argos).stage_write_decimal("C9", 0);
+          else if (x == "START") id(argos).stage_write_decimal("C9", 1);
+
   - platform: template
     name: "Argos Pompa CO tryb"
     icon: mdi:pump
@@ -880,6 +1096,80 @@ sensor:
           send_every: 1
           send_first_at: 1
 
+  - platform: template
+    id: zasobnik_poziom_procent
+    name: "Argos Zasobnik poziom"
+    icon: mdi:gauge
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      const float d = id(poziom_wegla_odleglosc).state;
+      const float full = id(zasobnik_odleglosc_pelny).state;
+      if (!std::isfinite(d) || d < 0.02f || d > 0.80f ||
+          !std::isfinite(full) || full < 0.02f || full >= 0.69f) return NAN;
+      const float level = 100.0f * (0.69f - d) / (0.69f - full);
+      return std::max(0.0f, std::min(100.0f, level));
+
+  - platform: template
+    name: "Argos Popiol zuzycie od resetu"
+    icon: mdi:delete-clock
+    unit_of_measurement: "cm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      return 100.0f * id(zasobnik_popiol_ubytek_m);
+
+  - platform: template
+    name: "Argos Zasobnik ubytek dzisiaj"
+    icon: mdi:chart-line
+    unit_of_measurement: "cm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      return 100.0f * id(zasobnik_ubytek_dzis_m);
+
+  - platform: template
+    name: "Argos Zasobnik ubytek wczoraj"
+    icon: mdi:chart-line
+    unit_of_measurement: "cm"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      return 100.0f * id(zasobnik_ubytek_wczoraj_m);
+
+  - platform: template
+    name: "Argos Zasobnik zuzycie dzisiaj"
+    icon: mdi:weight-kilogram
+    unit_of_measurement: "kg"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      const float full = id(zasobnik_odleglosc_pelny).state;
+      const float kg = id(zasobnik_pojemnosc_kg).state;
+      if (!std::isfinite(full) || full >= 0.69f ||
+          !std::isfinite(kg) || kg <= 0.0f) return NAN;
+      return id(zasobnik_ubytek_dzis_m) * kg / (0.69f - full);
+
+  - platform: template
+    name: "Argos Zasobnik zuzycie wczoraj"
+    icon: mdi:weight-kilogram
+    unit_of_measurement: "kg"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      const float full = id(zasobnik_odleglosc_pelny).state;
+      const float kg = id(zasobnik_pojemnosc_kg).state;
+      if (!std::isfinite(full) || full >= 0.69f ||
+          !std::isfinite(kg) || kg <= 0.0f) return NAN;
+      return id(zasobnik_ubytek_wczoraj_m) * kg / (0.69f - full);
+
   - platform: wifi_signal
     name: "Argos ESP WiFi RSSI"
     icon: mdi:wifi
@@ -898,6 +1188,45 @@ one_wire:
     id: kotlownia_1wire
 
 binary_sensor:
+  # Odczyt rzeczywistego stanu pracy kotla C9 z POST (1=START, 0=STOP),
+  # niezalezny od wartosci oczekujacej w buforze zapisu.
+  - platform: template
+    id: argos_c9_live
+    name: "Argos Kociol stan START STOP"
+    icon: mdi:power-standby
+    lambda: |-
+      const float v = id(argos).get_live_value("C9");
+      if (std::isnan(v)) return {};
+      return v >= 0.5f;
+
+  # Popiol szacowany z wypalonej warstwy paliwa, a nie z czujnika
+  # popielnika. Reset tylko przyciskiem po jego oproznieniu.
+  - platform: template
+    name: "Argos Popiol alarm oproznienia"
+    icon: mdi:delete-alert
+    device_class: problem
+    lambda: |-
+      return id(zasobnik_popiol_alarm_pamiec);
+
+  # Alarm dopiero, gdy C9 (stan pracy kotla) bylo juz kiedys ON.
+  # Nie alarmuje przed pierwszym uruchomieniem, nawet przy pustym zasobniku.
+  - platform: template
+    id: zasobnik_niski_alarm
+    name: "Argos Zasobnik alarm niski poziom"
+    icon: mdi:alert-circle
+    device_class: problem
+    lambda: |-
+      if (!id(zasobnik_piec_pracowal)) return false;
+      const float pct = id(zasobnik_poziom_procent).state;
+      if (!std::isfinite(pct)) return {};
+      const float low = id(zasobnik_prog_niski_procent).state;
+      if (!std::isfinite(low)) return {};
+      // Histereza 3%: po alarmie znika dopiero powyzej progu + 3%.
+      if (pct <= low) return true;
+      if (pct >= low + 3.0f) return false;
+      if (id(zasobnik_niski_alarm).has_state()) return id(zasobnik_niski_alarm).state;
+      return false;
+
   - platform: status
     name: "Argos ESP status"
     icon: mdi:chip

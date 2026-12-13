@@ -9,6 +9,7 @@ views:
         show_header_toggle: false
         entities:
           - binary_sensor.argos_stan_online
+          - binary_sensor.argos_kociol_stan_start_stop
           - binary_sensor.argos_alarm_aktywny
           - sensor.argos_alarm_kod
           - sensor.argos_alarm_komunikat
@@ -31,6 +32,20 @@ views:
           - sensor.argos_wentylator_wysterowanie_wynikowe
 
       - type: entities
+        title: Zasobnik i popiol
+        show_header_toggle: false
+        entities:
+          - sensor.argos_zasobnik_odleglosc
+          - sensor.argos_zasobnik_poziom
+          - binary_sensor.argos_zasobnik_alarm_niski_poziom
+          - binary_sensor.argos_popiol_alarm_oproznienia
+          - sensor.argos_popiol_zuzycie_od_resetu
+          - sensor.argos_zasobnik_zuzycie_dzisiaj
+          - sensor.argos_zasobnik_zuzycie_wczoraj
+          - button.argos_popiol_oprozniono_reset
+          - button.argos_zasobnik_potwierdz_dosypanie
+
+      - type: entities
         title: Zapis konfiguracji
         show_header_toggle: false
         entities:
@@ -43,6 +58,7 @@ views:
         title: Kocioł
         show_header_toggle: false
         entities:
+          - select.argos_kociol_start_stop
           - number.argos_kociol_nastawa_dzien
           - number.argos_kociol_nastawa_noc
 

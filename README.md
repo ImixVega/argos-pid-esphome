@@ -8,7 +8,7 @@ Projekt przechwytuje komunikację Ethernet sterownika, emuluje lokalnie endpoint
 
 ## Wersja
 
-**v1.2**
+**v1.3**
 
 Najważniejsze elementy obecnej wersji:
 
@@ -20,7 +20,8 @@ Najważniejsze elementy obecnej wersji:
 - opcjonalny proxy do e-kotlowni do diagnostyki i dalszego reverse engineeringu,
 - obsługa alarmów z pola **AB**,
 - odczyt stanów trzech pomp (CO, CWU, cyrkulacyjnej),
-- zezwolenie na pracę wentylatora, wysterowanie zadane i wynikowe,
+- sprawdzony fizycznie odczyt i zapis START/STOP kotła przez C9 (1=START, 0=STOP),
+- wysterowanie zadane i wynikowe wentylatora z uwzględnieniem C9,
 - pełne logi 103 pól POST dzielone na krótkie fragmenty, z maskowaniem ID,
 - dashboard Home Assistant,
 - dodatkowy czujnik poziomu opału JSN-SR04T.
@@ -60,8 +61,8 @@ home_assistant/
   README_dashboard.txt
 
 esp32-argospid.yaml
-MAPA_PROTOKOLU_v1.2.txt
-CHANGELOG_v1.2.txt
+MAPA_PROTOKOLU_v1.3.txt
+CHANGELOG_v1.3.txt
 VERSION.txt
 NAZEWNICTWO_v06a.txt
 ```
@@ -107,7 +108,7 @@ E  -> 0
 2F -> 2
 ```
 
-v1.2 normalizuje wysyłany payload do lowercase.
+v1.3 normalizuje wysyłany payload do lowercase.
 
 ## Alarmy
 
@@ -142,7 +143,7 @@ W Home Assistant dostępne są:
 - **Argos Alarm kod**
 - **Argos Alarm komunikat**
 
-Pełna aktualnie zaimplementowana tabela Er0..Er17 znajduje się w pliku [MAPA_PROTOKOLU_v1.2.txt](MAPA_PROTOKOLU_v1.2.txt).
+Pełna aktualnie zaimplementowana tabela Er0..Er17 znajduje się w pliku [MAPA_PROTOKOLU_v1.3.txt](MAPA_PROTOKOLU_v1.3.txt).
 
 ## Pompy i wentylator (v1.2)
 
@@ -153,7 +154,7 @@ Nowe stany zostały potwierdzone kontrolowanymi przełączeniami na fizycznym st
 | `AC` | Pompa CO | ON | OFF |
 | `AD` | Pompa CWU | ON | OFF |
 | `AE` | Pompa cyrkulacyjna | ON | OFF |
-| `C9` | Zezwolenie wentylatora | OFF | ON |
+| `C9` | START/STOP kotła | STOP | START |
 
 Pole `AF` przechowuje procentowe **wysterowanie zadane** wentylatora także wtedy, gdy regulator wyłączył jego wyjście.
 Dlatego nowa encja **Argos Wentylator wysterowanie wynikowe** pokazuje `AF` tylko przy `C9=1`, a w przeciwnym przypadku `0%`.
@@ -162,6 +163,30 @@ Nie jest to niezależny pomiar obrotów wentylatora ani potwierdzenie elektryczn
 Stany odświeżają się wraz z kolejnymi ramkami POST (~27 s). Przy braku komunikacji ostatnia wartość może być nieaktualna; sprawdzaj również **Argos Stan online**.
 
 **Podajnik:** w kontrolowanych testach nie udało się znaleźć jego stanu w 103 polach regularnego POST. Nie publikujemy niepotwierdzonej encji.
+
+## START/STOP kotła — C9 (v1.3)
+
+Pole `C9` ma potwierdzony odczyt i zapis na fizycznym regulatorze Argos PID Plus.
+Regularny POST: `C9=0` oznacza STOP, a `C9=1` oznacza START.
+Również zapis tego pola w odpowiedzi `FULL CONFIG` został potwierdzony fizycznym testem.
+
+Zmiana z Home Assistant jest **dwustopniowa**:
+1. Wybierz `START` lub `STOP` w encji **Argos Kociol START STOP** (tylko bufor).
+2. Kliknij **Argos Konfiguracja zapisz nastawy**.
+3. Potwierdzenie odczytaj z **Argos Kociol stan START STOP** (bezpośrednio z POST, niezależnie od bufora).
+
+Wszystkie zabezpieczenia kotła pozostają wbudowane w oryginalny regulator.
+Nie ma automatycznych harmonogramów START/STOP w tej wersji.
+Podczas testów sterowania zalecana jest obecność przy kotle.
+
+## Zasobnik i popiół (YAML w v1.3)
+
+Do v1.3 włączono ostatni działający YAML z pomiarem odległości JSN-SR04T
+(0,69 m = pusty), konfigurowalną odległością pełnego zasypu,
+alarmem popiołu po łącznym ubytku 20 cm, ręcznym resetem,
+alarmem niskiego poziomu po wcześniejszej pracy kotła
+oraz szacunkowym zużyciem opału w cm i kg/dzień.
+Obliczenie kg wymaga kalibracji pojemności zasobnika i jest przybliżone.
 
 ## Diagnostyka — logi RAW na żądanie
 
@@ -207,7 +232,7 @@ Encje nastaw są oznaczone jako konfiguracja, aby nie zaśmiecały głównego pa
 
 Aktualna mapa rozpoznanych pól:
 
-[MAPA_PROTOKOLU_v1.2.txt](MAPA_PROTOKOLU_v1.2.txt)
+[MAPA_PROTOKOLU_v1.3.txt](MAPA_PROTOKOLU_v1.3.txt)
 
 Projekt nadal zawiera monitor zmian nieznanych pól RAW, dzięki czemu można dalej rozszerzać mapę protokołu.
 
@@ -220,7 +245,7 @@ Projekt nadal zawiera monitor zmian nieznanych pól RAW, dzięki czemu można da
 
 ## Changelog
 
-Zobacz [CHANGELOG_v1.2.txt](CHANGELOG_v1.2.txt).
+Zobacz [CHANGELOG_v1.3.txt](CHANGELOG_v1.3.txt).
 
 ## Licencja
 
